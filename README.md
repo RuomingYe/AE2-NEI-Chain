@@ -1,4 +1,4 @@
-# AE2 NEI Chain 1.2.0 · GTNH 2.9.3
+# AE2 NEI Chain 1.2.1 · GTNH 2.9.3
 
 本项目是基于 djp440 的 [rt-game-440/AE2-NEI-Chain](https://github.com/rt-game-440/AE2-NEI-Chain) [v1.1.2](https://github.com/rt-game-440/AE2-NEI-Chain/tree/v1.1.2) 的独立 fork，保留原 MIT 许可证。沿用 modid `ae2neichain`，请在客户端和服务端替换旧版，避免同时安装。
 
@@ -22,6 +22,12 @@ GTNH 2.7+ 的 NEI 书签「合成链自动合成」原本只支持工作台类 G
 | NEI 统计「已有物品」时只读 GUI 槽位，看不到 ME | Mixin 在统计结果里追加终端 ME 视图（`GuiMEMonitorable.repo`）。NEI 2.8.177 及以前统计入口是 `AutoCraftingManager.getInventoryItems`，2.8.178 起改为 `ItemStackAmount.of(GuiContainer)`；两处都注入且找不到目标时跳过，同一个 jar 兼容新旧版本；启动时若两处都没接上，游戏日志里会有一条警告（`NeiCompat`） |
 | 产物需要回存 ME | 自定义包 `PacketChainCraft`：服务端主线程填格（同 AE2 NEI 填格逻辑）→ 调 AE2 `SlotCraftingTerm.craftItem` 批量合成 → 产物 `poweredInsert` 回 ME → 残留材料回 ME，tick 末尾回执 |
 
+## 1.2.1 更新
+
+- 修复联机时 NEI 重算需求可能重复合成最终产物的问题。仅在当前合成链中计入已交付数量，排除掉落物。
+- 新增真实无线合成终端的 5 个测试场景，严格核对产量、耗材和产物去向。
+- 修正无线测试设备对 NEE 下单的干扰，支持识别原生下单按钮和无 NEE 环境。脚本只跟踪指定实例的游戏进程。
+
 ## 1.2.0 更新
 
 - 适配 NEI 2.8.178 的库存入口，修复旧 Mixin 目标失效。仅在加载 `neenergistics` 时恢复 NEE 配方按钮。
@@ -39,7 +45,7 @@ $env:GTNH_INSTANCE = Join-Path $env:APPDATA 'PrismLauncher/instances/2.9.3'
 # 也可运行 ./scripts/build.ps1 -Instance $env:GTNH_INSTANCE
 ```
 
-Gradle 优先使用 `-PgtnhInstance`，其次读取 `GTNH_INSTANCE`。所有脚本都支持 `-Instance` 或该环境变量。发布文件为 `build/libs/ae2neichain-1.2.0.jar`，请勿部署 `-dev.jar`。关闭游戏后可用 `./scripts/deploy.ps1` 替换该实例中的旧版并关闭调试，也可加 `-Debug` 开启调试。
+Gradle 优先使用 `-PgtnhInstance`，其次读取 `GTNH_INSTANCE`。所有脚本都支持 `-Instance` 或该环境变量。发布文件为 `build/libs/ae2neichain-1.2.1.jar`，请勿部署 `-dev.jar`。关闭游戏后可用 `./scripts/deploy.ps1` 替换该实例中的旧版并关闭调试，也可加 `-Debug` 开启调试。
 
 ## 自动验收
 
@@ -101,7 +107,7 @@ GTNH 2.9.3 另通过了独立服务端的联机验收（见上文；服务端与
 
 ## GTNH 2.9.3 依赖核对
 
-以下结果来自 1.2.0 发布后的本地修订。独立服使用官方 2.9.3 服务端包和匹配的客户端副本（GTNHLib 0.11.60，未装 AE2Thing），单人副本保留 GTNHLib 0.12.27 和 AE2Thing 1.4.13。独立服仅监听本机，一个客户端通过单程 200 ms 延迟代理连接。
+以下游戏内结果来自 1.2.1 发布前的修订 `6276d2c`，实测 jar 仍标记为 1.2.0，与旧版 Release 不同。独立服使用官方 2.9.3 服务端包和匹配的客户端副本（GTNHLib 0.11.60，未装 AE2Thing），单人副本保留 GTNHLib 0.12.27 和 AE2Thing 1.4.13。独立服仅监听本机，一个客户端通过单程 200 ms 延迟代理连接。
 
 - 安装 NEE 时，单人和独立服（两端安装本 mod）分别通过 12 项。仅客户端安装时通过背包、合成链不发请求和 NEE 下单三项，仅服务端安装时客户端进服保持连接超过 60 秒。
 - 暂时移除 NEE 后，单人和独立服分别通过 11 项，覆盖背包和两种终端的全部合成场景。
