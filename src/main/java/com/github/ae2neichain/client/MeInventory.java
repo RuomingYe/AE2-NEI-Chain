@@ -86,12 +86,16 @@ public final class MeInventory {
         } catch (Exception | LinkageError e) {
             DebugLog.error("统计终端格子物品时出错", e);
         }
-        appendNetworkItems(gui, amount);
+        appendNetworkItems(gui, amount, false);
         return amount;
     }
 
     /** 把终端中 ME 网络的物品数量累加进 NEI 的库存统计。 */
     public static void appendNetworkItems(GuiContainer gui, ItemStackAmount amount) {
+        appendNetworkItems(gui, amount, true);
+    }
+
+    private static void appendNetworkItems(GuiContainer gui, ItemStackAmount amount, boolean forNei) {
         // 经 Mixin 在 NEI 后台线程里执行，异常若穿出会杀死合成链线程
         try {
             if (!ClientState.serverSupported || amount == null || !isCraftingTerminal(gui)) return;
@@ -112,6 +116,7 @@ public final class MeInventory {
                     amount.add(is, ais.getStackSize());
                 }
             }
+            if (forNei) ChainSession.INSTANCE.includeDelivered(gui, amount);
         } catch (Exception | LinkageError e) {
             DebugLog.error("把 ME 库存计入 NEI 统计时出错", e);
         }

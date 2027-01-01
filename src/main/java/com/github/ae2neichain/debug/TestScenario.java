@@ -16,6 +16,11 @@ public enum TestScenario {
     GT_BREAK,
     /** 同 GT_INV，但背包其余格子全部塞满：工具借出后腾出的格子是仅有的空位，产物只能进 ME。 */
     GT_FULL,
+    WCT_WOOD(WOOD),
+    WCT_GT_ME(GT_ME),
+    WCT_GT_INV(GT_INV),
+    WCT_GT_BREAK(GT_BREAK),
+    WCT_GT_FULL(GT_FULL),
     /** 按住 Ctrl 点击 NEI 配方按钮，向 ME 网络下单（NEE 的功能）。 */
     NEE_ORDER;
 
@@ -23,8 +28,22 @@ public enum TestScenario {
     public static final int HARD_HAMMER = 12;
     public static final int FILE = 18;
 
+    public final TestScenario recipe;
+
+    TestScenario() {
+        recipe = this;
+    }
+
+    TestScenario(TestScenario recipe) {
+        this.recipe = recipe;
+    }
+
+    public boolean wireless() {
+        return recipe != this;
+    }
+
     public boolean usesTools() {
-        return this != WOOD && this != NEE_ORDER;
+        return recipe != WOOD && recipe != NEE_ORDER;
     }
 
     /** 只剩 uses 次合成耐久的工具（每次合成损耗 400）。 */

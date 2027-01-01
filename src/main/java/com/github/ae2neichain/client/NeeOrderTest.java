@@ -16,6 +16,8 @@ import appeng.client.gui.implementations.GuiCraftAmount;
 import codechicken.nei.recipe.GuiCraftingRecipe;
 import codechicken.nei.recipe.GuiOverlayButton;
 import codechicken.nei.recipe.GuiRecipeButton;
+import cpw.mods.fml.common.Loader;
+import cpw.mods.fml.common.eventhandler.EventPriority;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 
@@ -41,7 +43,7 @@ public final class NeeOrderTest {
     }
 
     /** 只记下按钮列表的引用，之后 mod 对列表的替换仍能看到。 */
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onRecipeButtons(GuiRecipeButton.UpdateRecipeButtonsEvent.Post event) {
         if (ticks >= 0 && !clicked && buttons == null && terminalButton(event.buttonList) != null) {
             buttons = event.buttonList;
@@ -84,14 +86,9 @@ public final class NeeOrderTest {
     }
 
     private static GuiOverlayButton terminalButton(List<GuiRecipeButton> list) {
-        if (list == null) return null;
+        if (list == null || !Loader.isModLoaded("neenergistics")) return null;
         for (GuiRecipeButton button : list) {
-            if (!(button instanceof GuiOverlayButton)) continue;
-            final GuiOverlayButton overlay = (GuiOverlayButton) button;
-            if (overlay.firstGui != null && overlay.handlerRef
-                    .getOverlayHandler(overlay.firstGui) instanceof ChainAwareTerminalOverlayHandler) {
-                return overlay;
-            }
+            if (NeeCompat.isOrderButton(button)) return (GuiOverlayButton) button;
         }
         return null;
     }

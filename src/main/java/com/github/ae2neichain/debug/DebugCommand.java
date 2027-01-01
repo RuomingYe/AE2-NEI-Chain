@@ -34,6 +34,8 @@ import com.github.ae2neichain.server.TerminalChainCrafter;
 import appeng.api.AEApi;
 import appeng.api.config.Actionable;
 import appeng.api.definitions.IBlocks;
+import appeng.api.features.INetworkEncodable;
+import appeng.api.implementations.items.IAEItemPowerStorage;
 import appeng.api.networking.IGrid;
 import appeng.api.networking.IGridHost;
 import appeng.api.networking.IGridNode;
@@ -45,6 +47,8 @@ import appeng.api.storage.data.IAEItemStack;
 import appeng.api.util.AEColor;
 import appeng.core.sync.GuiBridge;
 import appeng.tile.misc.TileInterface;
+import appeng.tile.misc.TileSecurity;
+import appeng.tile.networking.TileWireless;
 import appeng.tile.storage.TileDrive;
 import appeng.util.Platform;
 import appeng.util.item.AEItemStack;
@@ -103,6 +107,13 @@ public class DebugCommand extends CommandBase {
         } else if ("e2e".equals(sub)) {
             final TestScenario scenario = args.length > 1 ? TestScenario.valueOf(args[1]) : TestScenario.WOOD;
             if (dim != player.dimension) setup(player);
+            // 下单样板接口没有所有者，先撤掉无线测试用的安全终端。
+            final World w = player.worldObj;
+            if (scenario == TestScenario.NEE_ORDER && w.getTileEntity(cx, cy, cz - 1) instanceof TileSecurity
+                    && w.getTileEntity(cx, cy + 1, cz) instanceof TileWireless) {
+                w.setBlockToAir(cx, cy + 1, cz);
+                w.setBlockToAir(cx, cy, cz - 1);
+            }
             // 等网络就绪再按场景重置库存
             later(60, new Runnable() {
 
@@ -115,7 +126,13 @@ public class DebugCommand extends CommandBase {
                         public void run() {
                             report(player);
                             ChainNetwork.sendTo(new PacketRunChainTest(scenario.name()), player);
-                            open(player);
+                            if (scenario.wireless()) {
+                                final ItemStack terminal = player.inventory.mainInventory[8];
+                                terminal.useItemRightClick(player.worldObj, player);
+                                DebugLog.log("WCT container=" + player.openContainer.getClass().getName());
+                            } else {
+                                open(player);
+                            }
                         }
                     });
                 }
@@ -139,15 +156,16 @@ public class DebugCommand extends CommandBase {
             inject(storage, new ItemStack(Blocks.log, 64, 0));
         } else {
             inject(storage, new ItemStack(Items.iron_ingot, 64));
-            if (scenario == TestScenario.GT_BREAK) {
+            if (scenario.recipe == TestScenario.GT_BREAK) {
                 player.inventory.addItemStackToInventory(TestScenario.wornTool(TestScenario.HARD_HAMMER, 2));
             }
             for (int id : new int[] { TestScenario.HARD_HAMMER, TestScenario.FILE, TestScenario.SAW }) {
-                if (scenario == TestScenario.GT_ME) inject(storage, TestScenario.gtTool(id));
+                if (scenario.recipe == TestScenario.GT_ME) inject(storage, TestScenario.gtTool(id));
                 else player.inventory.addItemStackToInventory(TestScenario.gtTool(id));
             }
         }
-        if (scenario == TestScenario.GT_FULL) {
+        if (scenario.wireless()) prepareWireless(player);
+        if (scenario.recipe == TestScenario.GT_FULL) {
             final ItemStack[] inv = player.inventory.mainInventory;
             for (int i = 0; i < inv.length; i++) {
                 if (inv[i] == null) inv[i] = new ItemStack(Blocks.dirt, 64);
@@ -155,6 +173,31 @@ public class DebugCommand extends CommandBase {
         }
         player.inventoryContainer.detectAndSendChanges();
         say(player, "场景 " + scenario + " 库存已就绪");
+    }
+
+    private static void prepareWireless(EntityPlayerMP player) {
+        final World w = player.worldObj;
+        final IBlocks blocks = AEApi.instance().definitions().blocks();
+        if (!(w.getTileEntity(cx, cy, cz - 1) instanceof TileSecurity)) {
+            place(w, cx, cy, cz - 1, blocks.security().maybeBlock().get());
+            place(w, cx, cy + 1, cz, blocks.wireless().maybeBlock().get());
+            final TileWireless access = (TileWireless) w.getTileEntity(cx, cy + 1, cz);
+            access.getProxy().setOwner(player);
+            access.setOrientation(ForgeDirection.UP, ForgeDirection.NORTH);
+        }
+        final TileSecurity security = (TileSecurity) w.getTileEntity(cx, cy, cz - 1);
+        security.getProxy().setOwner(player);
+        try {
+            final Class<?> items = Class.forName("net.p455w0rd.wirelesscraftingterminal.items.ItemEnum");
+            final Object item = items.getField("WIRELESS_CRAFTING_TERMINAL").get(null);
+            final ItemStack terminal = ((ItemStack) items.getMethod("getStack").invoke(item)).copy();
+            ((INetworkEncodable) terminal.getItem()).setEncryptionKey(terminal, Long.toString(security.getSecurityKey()), "");
+            final IAEItemPowerStorage battery = (IAEItemPowerStorage) terminal.getItem();
+            battery.injectAEPower(terminal, battery.getAEMaxPower(terminal));
+            player.inventory.setInventorySlotContents(8, terminal);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("无法创建无线合成终端", e);
+        }
     }
 
     private static void inject(IMEMonitor<IAEItemStack> storage, ItemStack stack) {
@@ -355,19 +398,19 @@ public class DebugCommand extends CommandBase {
                 bagSlots.append(i).append('=').append(inv[i].getItemDamage()).append(' ');
             }
             final boolean toolsKept;
-            if (scenario == TestScenario.GT_ME) {
+            if (scenario.recipe == TestScenario.GT_ME) {
                 toolsKept = bagSlots.length() == 0 && meTools.toString().split(";").length == 4;
             } else {
                 // 工具应回到原槽位；GT_BREAK 里 0 号槽的锤子用坏消失，剩下备用锤和另两把
-                final int first = scenario == TestScenario.GT_BREAK ? 1 : 0;
+                final int first = scenario.recipe == TestScenario.GT_BREAK ? 1 : 0;
                 final String expected = first + "=" + TestScenario.HARD_HAMMER + " " + (first + 1) + "="
                         + TestScenario.FILE + " " + (first + 2) + "=" + TestScenario.SAW + " ";
                 toolsKept = meTools.length() == 0 && expected.equals(bagSlots.toString());
             }
-            final boolean products = scenario == TestScenario.GT_FULL
-                    ? plates == 0 && screws == 0 && mePlates >= 4 && meScrews >= 8
-                    : plates >= 4 && screws >= 8;
-            pass = products && middle == 0 && ingots < 64 && toolsKept && batched;
+            final boolean products = scenario.recipe == TestScenario.GT_FULL
+                    ? plates == 0 && screws == 0 && mePlates == 4 && meScrews == 8
+                    : plates == 4 && screws == 8 && mePlates == 0 && meScrews == 0;
+            pass = products && middle == 0 && ingots == 48 && toolsKept && batched;
             detail = "invPlate=" + plates + " invScrew=" + screws + " mePlate=" + mePlates + " meScrew=" + meScrews
                     + " invMiddle=" + middle + " ingot=" + ingots + " ME工具=[" + meTools + "] 背包工具=[" + bagTools + "]";
         }

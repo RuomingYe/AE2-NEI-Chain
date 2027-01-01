@@ -3,7 +3,7 @@
 #   NO_SERVER_MOD 只有客户端装：沿用 BOTH 留下的世界，打开终端、发起合成链不出错，Ctrl 点击下单可用
 #   NO_CLIENT_MOD 只有服务端装：客户端能进服并停留 60 秒不掉线
 # 用法：pwsh scripts/autotest-server.ps1 [-Version 2.9.3] [-Phase BOTH,...] [-LatencyMs 200] [-SkipBuild]
-# 前提：Prism 里已有客户端实例 GTNH-<版本>-Test。启动服务端即表示同意 Minecraft EULA。
+# 前提：使用 Prism 实例副本，阅读并同意 Minecraft EULA 后在测试服 eula.txt 中设置 eula=true。
 # 退出码：0 = PASS，1 = FAIL / 超时
 param(
     [string]$Version = '2.9.3',
@@ -30,7 +30,12 @@ $Phase = @($Phase -split ',')
 $unknown = @($Phase | Where-Object { $_ -notin 'BOTH', 'NO_SERVER_MOD', 'NO_CLIENT_MOD' })
 if ($unknown) { throw "未知阶段: $($unknown -join ', ')" }
 
-function Get-GameProcess { Get-Process javaw -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like 'GT: New Horizons*' } }
+$instancePath = (Resolve-Path -LiteralPath $Instance).Path.Replace('\', '/') + '/'
+function Get-GameProcess {
+    Get-CimInstance Win32_Process -Filter "Name='javaw.exe'" | Where-Object {
+        $_.CommandLine -and $_.CommandLine.Replace('\', '/').Contains($instancePath)
+    } | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
+}
 
 function Install-Server {
     if (Test-Path (Join-Path $ServerDir 'mods')) { return }
@@ -56,7 +61,6 @@ function Set-ServerProperties {
     $file = Join-Path $ServerDir 'server.properties'
     $lines = @(Get-Content $file | Where-Object { $_ -notmatch '^([^#=]+)=' -or -not $wanted.Contains($Matches[1]) })
     Set-Content $file ($lines + @($wanted.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }))
-    Set-Content (Join-Path $ServerDir 'eula.txt') 'eula=true'
 }
 
 function Start-Server {
@@ -64,8 +68,9 @@ function Start-Server {
     Remove-Item $console -ErrorAction SilentlyContinue
     $info = [System.Diagnostics.ProcessStartInfo]::new('cmd.exe')
     # 控制台输出直接重定向到文件（避免管道写满卡住服务端），标准输入留给脚本发命令
-    $info.Arguments = "/s /c `"`"$Java`" -Xms4G -Xmx6G -Dfml.readTimeout=180 -Dfml.queryResult=confirm @java9args.txt -jar lwjgl3ify-forgePatches.jar nogui > `"$console`" 2>&1`""
+    $info.Arguments = "/s /c `"`"$Java`" -Xms4G -Xmx6G -Duser.language=en -Dfml.readTimeout=180 -Dfml.queryResult=confirm @java9args.txt -jar lwjgl3ify-forgePatches.jar nogui > `"$console`" 2>&1`""
     $info.WorkingDirectory = $ServerDir
+    $info.CreateNoWindow = $true
     $info.UseShellExecute = $false
     $info.RedirectStandardInput = $true
     $server = [System.Diagnostics.Process]::Start($info)
@@ -100,7 +105,9 @@ function Invoke-Phase([string]$name) {
     & "$here/deploy.ps1" -Instance $Instance -AutoTest:$withClientMod -Remote -Debug | Out-Null
     if ($name -eq 'NO_SERVER_MOD') { Remove-Item (Join-Path $serverMods 'ae2neichain-*.jar') }
     if ($name -eq 'NO_CLIENT_MOD') { Remove-Item (Join-Path $clientMods 'ae2neichain-*.jar') }
-    if ($name -eq 'BOTH') { Remove-Item (Join-Path $ServerDir $world) -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($name -eq 'BOTH' -and (Test-Path (Join-Path $ServerDir $world))) {
+        Rename-Item -LiteralPath (Join-Path $ServerDir $world) -NewName "$world-$(Get-Date -Format yyyyMMdd-HHmmss)"
+    }
 
     $since = Get-Date
     $failures = @()
@@ -125,7 +132,10 @@ function Invoke-Phase([string]$name) {
             }
             $game = Get-GameProcess
             if ($game) { $seenGame = $true }
-            if ($seenGame -and -not (Get-GameProcess)) { break }
+            if ($seenGame -and -not $game) {
+                if (-not $withClientMod) { $failures += '客户端未停留满 60 秒' }
+                break
+            }
             # 没装 mod 的客户端不会自己退出：停留 60 秒没掉线即可
             if (-not $withClientMod -and $joinedAt -and ((Get-Date) - $joinedAt).TotalSeconds -ge 60) {
                 if (Test-Console "$player (lost connection|left the game)") { $failures += '客户端进服后掉线' }
@@ -156,14 +166,25 @@ if (Get-NetTCPConnection -LocalPort $Port, $ProxyPort -State Listen -ErrorAction
 if (-not (Test-Path (Join-Path $Instance '.minecraft'))) { throw "找不到客户端实例 $Instance" }
 if (-not $SkipBuild) { & "$here/build.ps1" -Instance $Instance | Out-Host }
 Install-Server
+$eula = Join-Path $ServerDir 'eula.txt'
+if (-not (Test-Path -LiteralPath $eula) -or -not (Select-String -LiteralPath $eula -Pattern '^eula=true$' -Quiet)) {
+    throw '请先阅读并同意 Minecraft EULA，在独立测试服的 eula.txt 中设置 eula=true'
+}
 Set-ServerProperties
 
 # 两端都装时要通过的项目，与 autotest.ps1 一致
 $chains = 'WOOD', 'GT_ME', 'GT_INV', 'GT_BREAK', 'GT_FULL'
+if (Get-ChildItem (Join-Path $Instance '.minecraft/mods') -Filter 'WirelessCraftingTerminal-*.jar') {
+    $chains += @($chains | ForEach-Object { "WCT_$_" })
+}
 $required = @{
     BOTH          = $chains + 'NEE_ORDER' + 'PLAYER_INV'
     NO_SERVER_MOD = 'PLAYER_INV', 'WOOD', 'NEE_ORDER'
     NO_CLIENT_MOD = @()
+}
+if (-not (Get-ChildItem (Join-Path $Instance '.minecraft/mods') -Filter 'NotEnoughEnergistics-*.jar')) {
+    $required.BOTH = $chains + 'PLAYER_INV'
+    $required.NO_SERVER_MOD = @('PLAYER_INV', 'WOOD')
 }
 $results = [ordered]@{}
 $proxy = $null

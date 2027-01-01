@@ -15,6 +15,7 @@ import com.github.ae2neichain.debug.DebugLog;
 import com.github.ae2neichain.debug.TestScenario;
 
 import appeng.api.parts.IPartHost;
+import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 
@@ -153,7 +154,11 @@ public final class AutoTest {
     }
 
     private static TestScenario[] scenarios() {
-        return ClientState.serverSupported ? TestScenario.values() : WITHOUT_SERVER_MOD;
+        final TestScenario[] tests = ClientState.serverSupported ? TestScenario.values() : WITHOUT_SERVER_MOD;
+        return java.util.Arrays.stream(tests)
+                .filter(t -> !t.wireless() || Loader.isModLoaded("ae2wct"))
+                .filter(t -> t != TestScenario.NEE_ORDER || Loader.isModLoaded("neenergistics"))
+                .toArray(TestScenario[]::new);
     }
 
     private void runScenario(Minecraft mc) {

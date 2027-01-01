@@ -12,12 +12,22 @@ $Instance = (Resolve-Path -LiteralPath $Instance).Path
 if (-not $Prism -or -not (Test-Path -LiteralPath $Prism -PathType Leaf)) { throw '请指定 -Prism 或设置 PRISM_LAUNCHER' }
 $here = $PSScriptRoot
 $Chains = 'WOOD', 'GT_ME', 'GT_INV', 'GT_BREAK', 'GT_FULL' # 跑合成链的场景，结束时聊天栏有汇总
-$Required = $Chains + 'NEE_ORDER' + 'PLAYER_INV' # TestScenario 的枚举项，加上进世界后先打开玩家背包的检查
+$mods = Join-Path $Instance '.minecraft/mods'
+if (Get-ChildItem $mods -Filter 'WirelessCraftingTerminal-*.jar') { $Chains += @($Chains | ForEach-Object { "WCT_$_" }) }
+$Required = $Chains + 'PLAYER_INV'
+if (Get-ChildItem $mods -Filter 'NotEnoughEnergistics-*.jar') { $Required += 'NEE_ORDER' }
 $missing = $Required
 $instanceName = Split-Path -Leaf $Instance
 $logDir = Join-Path $Instance '.minecraft/logs/ae2neichain'
 
-if (Get-Process javaw -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like 'GT: New Horizons*' }) {
+$instancePath = (Resolve-Path -LiteralPath $Instance).Path.Replace('\', '/') + '/'
+function Get-GameProcess {
+    Get-CimInstance Win32_Process -Filter "Name='javaw.exe'" | Where-Object {
+        $_.CommandLine -and $_.CommandLine.Replace('\', '/').Contains($instancePath)
+    } | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
+}
+
+if (Get-GameProcess) {
     throw 'GTNH 游戏正在运行，请先关闭再执行自动验收'
 }
 if (-not $SkipBuild) { & "$here/build.ps1" -Instance $Instance | Out-Host }
@@ -34,7 +44,7 @@ try {
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Seconds 5
         $log = Get-ChildItem $logDir -Filter '*.log' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $startTime } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-        $game = Get-Process javaw -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like 'GT: New Horizons*' }
+        $game = Get-GameProcess
         if ($game) { $seenGame = $true }
         if (-not $game -and ($seenGame -or ($log -and (Select-String -Path $log.FullName -Pattern 'AUTOTEST 结束' -Quiet)))) { break }
     }
@@ -50,6 +60,7 @@ if ($log) {
     $missing = @($Required | Where-Object { -not (Select-String -Path $log.FullName -Pattern "AUTOTEST RESULT PASS $_ " -Quiet) })
     $summaries = @(Select-String -Path $log.FullName -Pattern 'CHAINSUMMARY \[合成链\] 完成').Count
 }
-if ($missing.Count -eq 0 -and $summaries -ge $Chains.Count) { "==== 结果: PASS"; exit 0 }
+if ($missing.Count -eq 0 -and $summaries -ge $Chains.Count -and
+        -not (Select-String -Path $log.FullName -Pattern 'AUTOTEST RESULT FAIL' -Quiet)) { "==== 结果: PASS"; exit 0 }
 "==== 结果: FAIL（未通过: $($missing -join ', ')，完成汇总 $summaries）"
 exit 1

@@ -103,6 +103,13 @@ public final class ChainTestRunner {
 
     private void start(GuiContainer gui) {
         try {
+            if (scenario.wireless()) {
+                DebugLog.log("WCT gui=" + gui.getClass().getName());
+                if (!gui.getClass().getName().equals("net.p455w0rd.wirelesscraftingterminal.client.gui.GuiWirelessCraftingTerminal")) {
+                    fail("未打开无线合成终端", null);
+                    return;
+                }
+            }
             simulatePlayerInput();
             if (scenario == TestScenario.NEE_ORDER) {
                 NeeOrderTest.INSTANCE.start();
@@ -111,7 +118,7 @@ public final class ChainTestRunner {
             final List<BookmarkItem> items = scenario.usesTools() ? toolChain() : woodChain();
             if (items == null) return;
             logInventory(gui);
-            if (scenario == TestScenario.WOOD && AutoTest.enabled() && ClientState.serverSupported
+            if (scenario.recipe == TestScenario.WOOD && AutoTest.enabled() && ClientState.serverSupported
                     && MeInventory.countItems(gui).getOrDefault(new ItemStack(Blocks.log), 0L) != 64) {
                 fail("终端应有 64 根原木", null);
                 return;

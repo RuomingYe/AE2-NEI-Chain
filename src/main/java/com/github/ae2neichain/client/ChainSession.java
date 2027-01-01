@@ -17,6 +17,7 @@ import com.github.ae2neichain.ModConfig;
 import com.github.ae2neichain.debug.DebugLog;
 import com.github.ae2neichain.network.PacketChainCraftResult;
 
+import codechicken.nei.ItemStackAmount;
 import codechicken.nei.NEIClientUtils;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.recipe.AutoCraftingManager;
@@ -112,6 +113,16 @@ public final class ChainSession {
             if (NEIClientUtils.areStacksSameTypeCraftingWithNBT(is, result)) return true;
         }
         return false;
+    }
+
+    // NEI 重算剩余需求时，延迟到达的槽位更新不能抹掉本轮已经交付的最终产物。
+    synchronized void includeDelivered(GuiScreen screen, ItemStackAmount amount) {
+        if (!active || gui != screen) return;
+        for (Entry e : entries) {
+            if (!e.isFinal) continue;
+            final long delivered = e.crafted - e.dropped;
+            if (delivered > amount.getOrDefault(e.item, 0L)) amount.put(e.item, delivered);
+        }
     }
 
     /** 发出合成请求前登记，回执到达时据此记账。 */

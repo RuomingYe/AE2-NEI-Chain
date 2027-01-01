@@ -14,6 +14,10 @@ final class NeeCompat {
 
     private NeeCompat() {}
 
+    static boolean isOrderButton(GuiRecipeButton button) {
+        return button instanceof NEETerminalOverlayButton;
+    }
+
     /**
      * NEE 只给自己的 overlay handler 换上可下单（Ctrl／Alt 点击）的按钮，认不出我们的包装类，这里替它换上。 handler 从按钮上取而不是从事件上取：旧版 NEI（如
      * 2.8.130）的事件没有 handlerRef。
