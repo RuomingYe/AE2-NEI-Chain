@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.github.ae2neichain'
-version = '1.1.2'
+version = '1.2.0'
 base.archivesName = 'ae2neichain'
 java.toolchain.languageVersion = JavaLanguageVersion.of(8)
 
@@ -14,18 +14,23 @@ minecraft {
 }
 
 // 编译期依赖：直接引用测试实例里的 mod jar（SRG 形态，仅访问 mod 自身的类/方法，不访问其继承自 MC 的成员）
-def modsDir = file("${project.property('gtnhInstance')}/.minecraft/mods")
+def instance = findProperty('gtnhInstance') ?: System.getenv('GTNH_INSTANCE')
+if (!instance) throw new GradleException('请设置 -PgtnhInstance 或 GTNH_INSTANCE')
+def modsDir = file("$instance/.minecraft/mods")
 def modJar = { String prefix ->
     def found = modsDir.listFiles()?.find { it.name.startsWith(prefix) && it.name.endsWith('.jar') }
     if (found == null) throw new GradleException("在 ${modsDir} 中找不到 ${prefix}*.jar")
     return found
 }
 
+repositories { mavenCentral() }
+
 dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testRuntimeOnly files(modJar('appliedenergistics2-'), modJar('NotEnoughItems-'))
     compileOnly files(
         modJar('NotEnoughItems-'),
         modJar('NotEnoughEnergistics-'),
-        modJar('CodeChickenCore-'),
         modJar('appliedenergistics2-'),
         modJar('+unimixins-all-'),
         modJar('gtnhlib-'),

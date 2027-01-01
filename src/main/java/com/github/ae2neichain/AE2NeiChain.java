@@ -22,8 +22,8 @@ import cpw.mods.fml.relauncher.Side;
 @Mod(
         modid = AE2NeiChain.MODID,
         name = "AE2 NEI Chain",
-        version = "1.1.2",
-        dependencies = "required-after:NotEnoughItems;required-after:appliedenergistics2;after:NotEnoughEnergistics;after:ae2wct")
+        version = "1.2.0",
+        dependencies = "required-after:NotEnoughItems;required-after:appliedenergistics2;after:neenergistics;after:ae2wct")
 public class AE2NeiChain {
 
     public static final String MODID = "ae2neichain";

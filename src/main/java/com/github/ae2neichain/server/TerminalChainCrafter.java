@@ -48,7 +48,7 @@ import cpw.mods.fml.common.gameevent.TickEvent;
  * 服务端：在玩家打开的 AE2 合成终端（含 WCT）中执行合成链的一步。
  * <p>
  * 网络线程只入队；ServerTick START 阶段在主线程合成，END 阶段（AE2 已在世界 tick 中把库存变化同步给客户端之后）再发回执，
- * 保证客户端收到回执时 ME 库存视图已经更新。
+ * 客户端仍可能稍后才收到库存变化。
  */
 public final class TerminalChainCrafter {
 
@@ -57,6 +57,7 @@ public final class TerminalChainCrafter {
     /** 最近的合成记录，供调试 report 命令使用。 */
     public static final Deque<String> RECENT = new ArrayDeque<>();
 
+    private static final int MAX_REQUESTS_PER_TICK = 8;
     private static Method craftItemMethod;
 
     private final ConcurrentLinkedQueue<Job> queue = new ConcurrentLinkedQueue<>();
@@ -70,6 +71,7 @@ public final class TerminalChainCrafter {
         final PacketChainCraft msg;
         int crafted;
         int toPlayer;
+        int dropped;
         String error = "";
 
         Job(EntityPlayerMP player, PacketChainCraft msg) {
@@ -85,8 +87,10 @@ public final class TerminalChainCrafter {
     @SubscribeEvent
     public void onServerTick(TickEvent.ServerTickEvent event) {
         if (event.phase == TickEvent.Phase.START) {
-            Job job;
-            while ((job = queue.poll()) != null) {
+            for (int i = 0; i < MAX_REQUESTS_PER_TICK; i++) {
+                final Job job = queue.poll();
+                if (job == null) break;
+                if (!connected(job.player)) continue;
                 final long start = System.nanoTime();
                 try {
                     process(job);
@@ -105,7 +109,7 @@ public final class TerminalChainCrafter {
                         job.toPlayer,
                         job.error.isEmpty() ? "-" : job.error,
                         (System.nanoTime() - start) / 1e6);
-                DebugLog.log(line);
+                if (ModConfig.debug || !job.error.isEmpty()) DebugLog.log(line);
                 synchronized (RECENT) {
                     RECENT.addLast(line);
                     while (RECENT.size() > 50) RECENT.removeFirst();
@@ -113,14 +117,29 @@ public final class TerminalChainCrafter {
                 replies.add(job);
             }
         } else {
-            for (Job job : replies) {
-                ChainNetwork.sendTo(new PacketChainCraftResult(job.msg.requestId, job.crafted, job.error, job.toPlayer), job.player);
+            try {
+                for (Job job : replies) {
+                    try {
+                        if (connected(job.player)) {
+                            ChainNetwork.sendTo(new PacketChainCraftResult(job.msg.requestId, job.crafted,
+                                    job.error, job.toPlayer, job.dropped), job.player);
+                        }
+                    } catch (RuntimeException e) {
+                        DebugLog.error("合成回执发送失败", e);
+                    }
+                }
+            } finally {
+                replies.clear();
             }
-            replies.clear();
         }
     }
 
-    private static final class CraftException extends Exception {
+    private static boolean connected(EntityPlayerMP player) {
+        return player.isEntityAlive() && player.playerNetServerHandler != null
+                && player.playerNetServerHandler.netManager.isChannelOpen();
+    }
+
+    static final class CraftException extends Exception {
 
         CraftException(String message) {
             super(message);
@@ -130,6 +149,7 @@ public final class TerminalChainCrafter {
     private void process(Job job) throws Exception {
         final EntityPlayerMP player = job.player;
         final PacketChainCraft msg = job.msg;
+        if (msg.times <= 0) throw new CraftException("invalid count");
         final Container con = player.openContainer;
         if (!(con instanceof IContainerCraftingPacket)) throw new CraftException("not a crafting terminal");
         final IContainerCraftingPacket cct = (IContainerCraftingPacket) con;
@@ -156,14 +176,10 @@ public final class TerminalChainCrafter {
         final IInventory matrix = cct.getInventoryByName("crafting");
         if (matrix == null || matrix.getSizeInventory() < 9) throw new CraftException("no crafting matrix");
 
-        final int times = Math.max(1, Math.min(msg.times, ModConfig.maxCraftsPerRequest));
+        final int times = Math.min(msg.times, ModConfig.maxCraftsPerRequest);
         final ItemStack[][] perms = parseRecipe(msg.recipe);
 
-        // 1. 清空合成格（存回 ME）
-        returnMatrix(player, matrix, storage, energy, src);
-        con.onCraftMatrixChanged(matrix);
-
-        // 2. 用每格第一个候选确定配方
+        // 先在临时合成格验证配方，失败时保留玩家原来的布局。
         final InventoryCrafting testInv = new InventoryCrafting(new ContainerNull(), 3, 3);
         for (int x = 0; x < 9; x++) {
             if (perms[x] != null) testInv.setInventorySlotContents(x, perms[x][0]);
@@ -173,49 +189,55 @@ public final class TerminalChainCrafter {
         final ItemStack expected = recipe.getCraftingResult(testInv);
         if (expected == null) throw new CraftException("recipe has no result");
 
-        // 3. 从 ME（其次背包）填格
-        final Grid3x3 filler = new Grid3x3(player, matrix, storage, energy, src, recipe, expected, testInv, perms);
-        // 产物等借来的工具归位后再发放，否则会占掉工具腾出的槽位
-        final List<ItemStack> outputs = new ArrayList<>();
         try {
-            if (!filler.fillEmpty()) throw new CraftException("missing ingredients");
+            returnMatrix(player, matrix, storage, energy, src);
             con.onCraftMatrixChanged(matrix);
+            final Grid3x3 filler = new Grid3x3(player, matrix, storage, energy, src, recipe, expected, testInv, perms);
+            // 产物等借来的工具归位后再发放，否则会占掉工具腾出的槽位
+            final List<ItemStack> outputs = new ArrayList<>();
+            try {
+                if (!filler.fillEmpty()) throw new CraftException("missing ingredients");
+                con.onCraftMatrixChanged(matrix);
 
-            final ItemStack result = output.getStack();
-            if (result == null || !Platform.isSameItemPrecise(result, expected)) {
-                throw new CraftException("result mismatch");
-            }
-
-            // 4. 复用 AE2 终端自身的合成逻辑（会自动从 ME 补料、处理容器物品）。
-            // 与 AE2 Shift 合成一样外层循环：craftItem 每次补料后可能提前返回。
-            final int perCraft = Math.max(1, result.stackSize);
-            int craftedTimes = 0;
-            while (craftedTimes < times) {
-                ItemStack current = output.getStack();
-                if (current == null || !Platform.isSameItemPrecise(current, expected)) {
-                    // 工具中途用坏等原因导致空格：补上备用的再继续
-                    if (!filler.fillEmpty()) break;
-                    con.onCraftMatrixChanged(matrix);
-                    current = output.getStack();
-                    if (current == null || !Platform.isSameItemPrecise(current, expected)) break;
+                final ItemStack result = output.getStack();
+                if (result == null || !Platform.isSameItemPrecise(result, expected)) {
+                    throw new CraftException("result mismatch");
                 }
-                final ItemStack request = result.copy();
-                request.stackSize = perCraft * (times - craftedTimes);
-                final ItemStack crafted = (ItemStack) craftItem()
-                        .invoke(output, player, request, storage, filler.all);
-                if (crafted == null || crafted.stackSize <= 0) break;
-                craftedTimes += Math.max(1, crafted.stackSize / perCraft);
-                job.crafted = craftedTimes;
-                outputs.add(crafted);
+
+                // 4. 复用 AE2 终端自身的合成逻辑（会自动从 ME 补料、处理容器物品）。
+                // 与 AE2 Shift 合成一样外层循环：craftItem 每次补料后可能提前返回。
+                final int perCraft = Math.max(1, result.stackSize);
+                int craftedTimes = 0;
+                while (craftedTimes < times) {
+                    ItemStack current = output.getStack();
+                    if (current == null || !Platform.isSameItemPrecise(current, expected)) {
+                        // 工具中途用坏等原因导致空格：补上备用的再继续
+                        if (!filler.fillEmpty()) break;
+                        con.onCraftMatrixChanged(matrix);
+                        current = output.getStack();
+                        if (current == null || !Platform.isSameItemPrecise(current, expected)) break;
+                    }
+                    final ItemStack request = result.copy();
+                    request.stackSize = perCraft * (times - craftedTimes);
+                    final ItemStack crafted = (ItemStack) craftItem()
+                            .invoke(output, player, request, storage, filler.all);
+                    if (crafted == null || crafted.stackSize <= 0) break;
+                    craftedTimes += Math.max(1, crafted.stackSize / perCraft);
+                    job.crafted = craftedTimes;
+                    outputs.add(crafted);
+                }
+                if (msg.times > times) job.error = "request capped at " + times;
+                else if (craftedTimes < times) job.error = "missing ingredients";
+            } finally {
+                // 5. 无论成败：清空合成格（工具还回背包，其余存回 ME），再发放产物
+                filler.clear();
+                for (ItemStack crafted : outputs) {
+                    if (msg.toPlayer) job.toPlayer += giveToPlayer(player, crafted);
+                    if (crafted.stackSize > 0) storeOrGive(player, crafted, storage, energy, src, job);
+                }
+                con.onCraftMatrixChanged(matrix);
             }
         } finally {
-            // 5. 无论成败：清空合成格（工具还回背包，其余存回 ME），再发放产物
-            filler.clear();
-            for (ItemStack crafted : outputs) {
-                if (msg.toPlayer) job.toPlayer += giveToPlayer(player, crafted);
-                if (crafted.stackSize > 0) storeOrGive(player, crafted, storage, energy, src);
-            }
-            con.onCraftMatrixChanged(matrix);
             con.detectAndSendChanges();
         }
     }
@@ -259,22 +281,29 @@ public final class TerminalChainCrafter {
         return craftItemMethod;
     }
 
-    static ItemStack[][] parseRecipe(NBTTagCompound tag) {
+    static ItemStack[][] parseRecipe(NBTTagCompound tag) throws CraftException {
+        if (tag == null) throw new CraftException("invalid recipe");
         final ItemStack[][] perms = new ItemStack[9][];
-        if (tag == null) return perms;
+        boolean any = false;
         for (int x = 0; x < 9; x++) {
-            final NBTTagList list = tag.getTagList("#" + x, 10);
-            if (list.tagCount() == 0) continue;
-            final List<ItemStack> stacks = new ArrayList<>();
-            for (int i = 0; i < list.tagCount(); i++) {
-                final ItemStack is = ItemStack.loadItemStackFromNBT(list.getCompoundTagAt(i));
-                if (is != null) {
-                    is.stackSize = 1;
-                    stacks.add(is);
-                }
+            final String key = "#" + x;
+            if (!tag.hasKey(key)) continue;
+            if (!tag.hasKey(key, 9)) throw new CraftException("invalid recipe");
+            final NBTTagList list = tag.getTagList(key, 10);
+            final int count = list.tagCount();
+            if (count == 0 || count > 64) throw new CraftException("invalid recipe");
+            perms[x] = new ItemStack[count];
+            for (int i = 0; i < count; i++) {
+                final NBTTagCompound data = list.getCompoundTagAt(i);
+                if (!data.hasKey("id", 99)) throw new CraftException("invalid recipe");
+                final ItemStack stack = ItemStack.loadItemStackFromNBT(data);
+                if (stack == null) throw new CraftException("invalid recipe");
+                stack.stackSize = 1;
+                perms[x][i] = stack;
             }
-            if (!stacks.isEmpty()) perms[x] = stacks.toArray(new ItemStack[0]);
+            any = true;
         }
+        if (!any) throw new CraftException("invalid recipe");
         return perms;
     }
 
@@ -388,7 +417,7 @@ public final class TerminalChainCrafter {
                     player.inventory.setInventorySlotContents(home[x], s);
                 } else {
                     addToInventory(player, s);
-                    if (s.stackSize > 0) storeOrGive(player, s, storage, energy, src);
+                    if (s.stackSize > 0) storeOrGive(player, s, storage, energy, src, null);
                 }
                 home[x] = -1;
             }
@@ -402,14 +431,14 @@ public final class TerminalChainCrafter {
             final ItemStack s = matrix.getStackInSlot(x);
             if (s != null) {
                 matrix.setInventorySlotContents(x, null);
-                storeOrGive(player, s, storage, energy, src);
+                storeOrGive(player, s, storage, energy, src, null);
             }
         }
     }
 
     /** 优先存回 ME，存不下放背包，再不行掉落在玩家脚下。 */
     private static void storeOrGive(EntityPlayerMP player, ItemStack stack, IMEMonitor<IAEItemStack> storage,
-            IEnergyGrid energy, BaseActionSource src) {
+            IEnergyGrid energy, BaseActionSource src, Job product) {
         ItemStack left = stack;
         final IAEItemStack ae = AEItemStack.create(stack);
         if (ae != null) {
@@ -417,7 +446,11 @@ public final class TerminalChainCrafter {
             left = notInserted == null ? null : notInserted.getItemStack();
         }
         if (left == null || left.stackSize <= 0) return;
-        addToInventory(player, left);
-        if (left.stackSize > 0) player.dropPlayerItemWithRandomChoice(left, false);
+        final int given = giveToPlayer(player, left);
+        if (product != null) product.toPlayer += given;
+        if (left.stackSize > 0) {
+            if (product != null) product.dropped += left.stackSize;
+            player.dropPlayerItemWithRandomChoice(left, false);
+        }
     }
 }

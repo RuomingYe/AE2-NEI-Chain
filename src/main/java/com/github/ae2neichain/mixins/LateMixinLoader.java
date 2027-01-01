@@ -24,6 +24,7 @@ public class LateMixinLoader implements ILateMixinLoader {
                 && loadedMods.contains("appliedenergistics2")) {
             mixins.add("MixinAutoCraftingManager");
             mixins.add("MixinItemStackAmount");
+            if (loadedMods.contains("ae2thing")) mixins.add("MixinTerminalCraftOverlay");
         }
         return mixins;
     }

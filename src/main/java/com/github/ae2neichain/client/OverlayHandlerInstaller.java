@@ -23,7 +23,7 @@ public class OverlayHandlerInstaller {
 
     @SubscribeEvent
     public void onGuiOpen(GuiOpenEvent event) {
-        if (!(event.gui instanceof GuiContainer) || !MeInventory.isCraftingTerminal(event.gui)) return;
+        if (!ClientState.serverSupported || !(event.gui instanceof GuiContainer) || !MeInventory.isCraftingTerminal(event.gui)) return;
         final GuiContainer gui = (GuiContainer) event.gui;
         for (String ident : IDENTS) {
             final IOverlayHandler current = RecipeInfo.getOverlayHandler(gui, ident);

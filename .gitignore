@@ -8,3 +8,8 @@ logs/
 .project
 .settings/
 bin/
+
+.minecraft/
+instances/
+*.log
+gradle.properties.local

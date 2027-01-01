@@ -11,6 +11,7 @@ import java.util.concurrent.TimeoutException;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.inventory.GuiContainer;
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.inventory.Slot;
 import net.minecraft.inventory.SlotCrafting;
 import net.minecraft.item.ItemStack;
@@ -93,7 +94,17 @@ public final class MeInventory {
     public static void appendNetworkItems(GuiContainer gui, ItemStackAmount amount) {
         // 经 Mixin 在 NEI 后台线程里执行，异常若穿出会杀死合成链线程
         try {
-            if (amount == null || !isCraftingTerminal(gui)) return;
+            if (!ClientState.serverSupported || amount == null || !isCraftingTerminal(gui)) return;
+            // NEI 跳过不可取出的槽，已送入锁定快捷栏的最终产物仍要计入完成量。
+            final EntityPlayer player = Minecraft.getMinecraft().thePlayer;
+            if (player != null) {
+                for (Object obj : gui.inventorySlots.inventorySlots) {
+                    final Slot slot = (Slot) obj;
+                    if (slot.inventory != player.inventory || !slot.getHasStack() || slot.canTakeStack(player)) continue;
+                    final ItemStack stack = slot.getStack();
+                    if (ChainSession.INSTANCE.isFinal(stack)) amount.add(stack);
+                }
+            }
             for (IAEItemStack ais : snapshot(gui)) {
                 final ItemStack is = ais.getItemStack();
                 if (is != null && ais.getStackSize() > 0) {

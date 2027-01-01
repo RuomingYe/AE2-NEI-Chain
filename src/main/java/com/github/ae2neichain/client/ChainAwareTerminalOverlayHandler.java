@@ -3,6 +3,11 @@ package com.github.ae2neichain.client;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.inventory.GuiContainer;
@@ -76,7 +81,7 @@ public class ChainAwareTerminalOverlayHandler implements IOverlayHandler {
     }
 
     private boolean checkCraftable(GuiContainer firstGui, IRecipeHandler handler, int recipeIndex) {
-        if (!ClientState.serverSupported || !MeInventory.isCraftingTerminal(firstGui)) return false;
+        if (!ClientState.serverSupported || ChainSession.INSTANCE.stopped() || !MeInventory.isCraftingTerminal(firstGui)) return false;
         final List<PositionedStack> ingredients = handler.getIngredientStacks(recipeIndex);
         if (ingredients == null || ingredients.isEmpty()) return false;
         // 界面可取用的格子 + ME 网络
@@ -114,7 +119,7 @@ public class ChainAwareTerminalOverlayHandler implements IOverlayHandler {
     }
 
     private boolean requestCraft(GuiContainer firstGui, IRecipeHandler handler, int recipeIndex, int multiplier) {
-        if (!ClientState.serverSupported || multiplier <= 0) return false;
+        if (!ClientState.serverSupported || ChainSession.INSTANCE.stopped() || multiplier <= 0) return false;
         final NBTTagCompound recipe = packIngredients(handler.getIngredientStacks(recipeIndex));
         if (recipe == null) return false;
 
@@ -124,26 +129,32 @@ public class ChainAwareTerminalOverlayHandler implements IOverlayHandler {
         final long before = countOf(firstGui, result);
         final boolean isFinal = ChainSession.INSTANCE.isFinal(result);
 
-        ChainSession.INSTANCE.onSend(id, result, isFinal);
-        ChainNetwork.sendToServer(new PacketChainCraft(id, multiplier, recipe, isFinal));
-
-        // 主线程调用无法阻塞等待（回执与 ME 同步都依赖主线程/网络线程推进），只发送不等待
-        if (Thread.currentThread() == ClientState.mainThread) return true;
-
-        final long deadline = System.currentTimeMillis() + ModConfig.replyTimeoutMillis;
-        PacketChainCraftResult reply = null;
-        while (reply == null) {
-            if (Minecraft.getMinecraft().currentScreen != firstGui || System.currentTimeMillis() > deadline) {
-                ClientState.RESULTS.remove(id);
-                ChainSession.INSTANCE.onTimeout(id);
-                DebugLog.log("合成请求 " + id + " 未收到回执（超时或界面已关闭）");
-                return false;
+        // 主线程只登记汇总，由客户端 tick 处理超时。
+        final CompletableFuture<PacketChainCraftResult> future =
+                Thread.currentThread() == ClientState.mainThread ? null : new CompletableFuture<>();
+        final PacketChainCraftResult reply;
+        boolean awaitingReply = true;
+        try {
+            if (future != null) ClientState.RESULTS.put(id, future);
+            ChainSession.INSTANCE.onSend(id, result, isFinal);
+            ChainNetwork.sendToServer(new PacketChainCraft(id, multiplier, recipe, isFinal));
+            if (future == null) {
+                awaitingReply = false;
+                return true;
             }
-            reply = ClientState.RESULTS.remove(id);
-            if (reply == null && !sleep(2)) return false;
+            reply = future.get(ModConfig.replyTimeoutMillis, TimeUnit.MILLISECONDS);
+            awaitingReply = false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (TimeoutException | ExecutionException | CancellationException e) {
+            return false;
+        } finally {
+            if (future != null) ClientState.RESULTS.remove(id);
+            if (awaitingReply) ChainSession.INSTANCE.onTimeout(id);
         }
 
-        DebugLog.log(
+        if (ModConfig.debug || !reply.error.isEmpty()) DebugLog.log(
                 String.format(
                         "合成请求 %d: %s x%d -> crafted=%d toPlayer=%d final=%s %s",
                         id,
@@ -158,11 +169,19 @@ public class ChainAwareTerminalOverlayHandler implements IOverlayHandler {
 
         // 等 ME 视图反映出新产物，避免合成链下一轮用旧库存做判断
         if (result != null) {
+            if (reply.dropped > 0) {
+                ChainSession.INSTANCE.stop(result, isFinal, "dropped");
+                return false;
+            }
             final long expected = before + (long) reply.crafted * Math.max(1, result.stackSize);
-            final long waitUntil = System.currentTimeMillis() + 1000;
-            while (System.currentTimeMillis() < waitUntil && Minecraft.getMinecraft().currentScreen == firstGui
-                    && countOf(firstGui, result) < expected) {
-                if (!sleep(5)) break;
+            final long waitUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+            while (countOf(firstGui, result) < expected) {
+                if (Minecraft.getMinecraft().currentScreen != firstGui) return false;
+                if (System.nanoTime() - waitUntil >= 0) {
+                    ChainSession.INSTANCE.stop(result, isFinal, "stale inventory");
+                    return false;
+                }
+                if (!sleep(50)) return false;
             }
         }
         return true;
@@ -203,6 +222,7 @@ public class ChainAwareTerminalOverlayHandler implements IOverlayHandler {
         final NBTTagCompound recipe = new NBTTagCompound();
         if (ingredients == null) return recipe;
         for (PositionedStack ps : ingredients) {
+            if (ps.relx < 25 || ps.rely < 6) continue;
             final int col = (ps.relx - 25) / 18;
             final int row = (ps.rely - 6) / 18;
             if (col < 0 || col > 2 || row < 0 || row > 2) continue;

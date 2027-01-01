@@ -15,14 +15,16 @@ public class PacketChainCraftResult implements IMessage {
     public int crafted;
     public String error;
     public int toPlayer;
+    public int dropped;
 
     public PacketChainCraftResult() {}
 
-    public PacketChainCraftResult(int requestId, int crafted, String error, int toPlayer) {
+    public PacketChainCraftResult(int requestId, int crafted, String error, int toPlayer, int dropped) {
         this.requestId = requestId;
         this.crafted = crafted;
         this.error = error == null ? "" : error;
         this.toPlayer = toPlayer;
+        this.dropped = dropped;
     }
 
     @Override
@@ -30,7 +32,8 @@ public class PacketChainCraftResult implements IMessage {
         requestId = buf.readInt();
         crafted = buf.readInt();
         error = ByteBufUtils.readUTF8String(buf);
-        toPlayer = buf.isReadable() ? buf.readInt() : 0;
+        toPlayer = buf.readableBytes() >= 4 ? buf.readInt() : 0;
+        dropped = buf.readableBytes() >= 4 ? buf.readInt() : 0;
     }
 
     @Override
@@ -39,6 +42,7 @@ public class PacketChainCraftResult implements IMessage {
         buf.writeInt(crafted);
         ByteBufUtils.writeUTF8String(buf, error);
         buf.writeInt(toPlayer);
+        buf.writeInt(dropped);
     }
 
     public static class Handler implements IMessageHandler<PacketChainCraftResult, IMessage> {

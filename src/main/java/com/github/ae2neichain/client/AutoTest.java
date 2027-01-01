@@ -43,6 +43,7 @@ public final class AutoTest {
 
     private Stage stage = Stage.WAIT_MENU;
     private int ticks;
+    private int readyTicks;
     private int scenario;
     private volatile boolean reportReceived;
 
@@ -97,7 +98,7 @@ public final class AutoTest {
                 // 联机时服务端可能没装本 mod；进服 200 tick 后还没收到握手就按没装处理
                 if (mc.thePlayer != null && mc.theWorld != null
                         && (ClientState.serverSupported || ModConfig.autoTestRemote)) {
-                    if (ticks > 200) {
+                    if (++readyTicks > 200) {
                         // 等同按 E：NEI 会在背包界面上排版并绘制物品面板与提示（#5 在新版 NEI 上正是这一步崩溃）
                         DebugLog.log("AUTOTEST 打开玩家背包");
                         mc.displayGuiScreen(new GuiInventory(mc.thePlayer));
@@ -105,7 +106,7 @@ public final class AutoTest {
                         ticks = 0;
                     }
                 } else {
-                    ticks = 0;
+                    readyTicks = 0;
                 }
                 if (ticks > 20 * 600) fail("等待世界加载超时");
                 break;

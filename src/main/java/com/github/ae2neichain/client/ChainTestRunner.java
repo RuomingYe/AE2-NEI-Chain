@@ -111,6 +111,11 @@ public final class ChainTestRunner {
             final List<BookmarkItem> items = scenario.usesTools() ? toolChain() : woodChain();
             if (items == null) return;
             logInventory(gui);
+            if (scenario == TestScenario.WOOD && AutoTest.enabled() && ClientState.serverSupported
+                    && MeInventory.countItems(gui).getOrDefault(new ItemStack(Blocks.log), 0L) != 64) {
+                fail("终端应有 64 根原木", null);
+                return;
+            }
             AutoCraftingManager.runProcessing(RecipeChainMath.of(items, Collections.emptySet()));
             running = true;
             runTicks = idleTicks = 0;

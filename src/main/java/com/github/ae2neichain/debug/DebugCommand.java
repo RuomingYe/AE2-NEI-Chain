@@ -1,7 +1,9 @@
 package com.github.ae2neichain.debug;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -66,8 +68,7 @@ public class DebugCommand extends CommandBase {
     private static int dim = Integer.MIN_VALUE;
     private static int cx, cy, cz; // 控制器坐标；线缆总线在 (cx-1, cy, cz)，终端朝西
 
-    private static final List<Runnable> LATER = new ArrayList<>();
-    private static int laterDelay;
+    private static final Map<Runnable, Integer> LATER = new LinkedHashMap<>();
     private static boolean tickRegistered;
 
     @Override
@@ -254,6 +255,7 @@ public class DebugCommand extends CommandBase {
     private static IMEMonitor<IAEItemStack> storage() {
         if (dim == Integer.MIN_VALUE) return null;
         final World w = FMLCommonHandler.instance().getMinecraftServerInstance().worldServerForDimension(dim);
+        if (w == null) return null;
         final TileEntity te = w.getTileEntity(cx, cy, cz);
         if (!(te instanceof IGridHost)) return null;
         final IGridNode node = ((IGridHost) te).getGridNode(ForgeDirection.UNKNOWN);
@@ -326,7 +328,9 @@ public class DebugCommand extends CommandBase {
             final long logs = count(storage, new ItemStack(Blocks.log, 1, 0));
             final long sticks = countInv(sender, new ItemStack(Items.stick));
             final long planks = countInv(sender, new ItemStack(Blocks.planks, 1, 0));
-            pass = sticks >= 16 && planks == 0 && logs < 64 && batched;
+            pass = sticks == 16 && planks == 0 && logs == 56 && requests >= 2 && batched
+                    && count(storage, new ItemStack(Blocks.planks, 1, 0)) == 0
+                    && count(storage, new ItemStack(Items.stick)) == 0;
             detail = "invStick=" + sticks + " invPlanks=" + planks + " log=" + logs;
         } else {
             final long plates = countOre(sender, "plateIron");
@@ -415,8 +419,7 @@ public class DebugCommand extends CommandBase {
             FMLCommonHandler.instance().bus().register(new Ticker());
         }
         synchronized (LATER) {
-            LATER.add(task);
-            laterDelay = Math.max(laterDelay, ticks);
+            LATER.put(task, ticks);
         }
     }
 
@@ -427,9 +430,12 @@ public class DebugCommand extends CommandBase {
             if (event.phase != TickEvent.Phase.END) return;
             final List<Runnable> run = new ArrayList<>();
             synchronized (LATER) {
-                if (LATER.isEmpty() || --laterDelay > 0) return;
-                run.addAll(LATER);
-                LATER.clear();
+                LATER.replaceAll((task, delay) -> delay - 1);
+                LATER.entrySet().removeIf(entry -> {
+                    if (entry.getValue() > 0) return false;
+                    run.add(entry.getKey());
+                    return true;
+                });
             }
             for (Runnable r : run) {
                 try {

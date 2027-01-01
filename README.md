@@ -1,4 +1,6 @@
-# AE2 NEI Chain（ae2neichain）
+# AE2 NEI Chain 1.2.0 · GTNH 2.9.3
+
+本项目是基于 djp440 的 [rt-game-440/AE2-NEI-Chain](https://github.com/rt-game-440/AE2-NEI-Chain) [v1.1.2](https://github.com/rt-game-440/AE2-NEI-Chain/tree/v1.1.2) 的独立 fork，保留原 MIT 许可证。沿用 modid `ae2neichain`，请在客户端和服务端替换旧版，避免同时安装。
 
 GTNH 2.7+ 的 NEI 书签「合成链自动合成」原本只支持工作台类 GUI。本附属 mod 让 **AE2 ME 合成终端** 和 **无线合成终端（WCT）** 也能使用：
 
@@ -20,22 +22,31 @@ GTNH 2.7+ 的 NEI 书签「合成链自动合成」原本只支持工作台类 G
 | NEI 统计「已有物品」时只读 GUI 槽位，看不到 ME | Mixin 在统计结果里追加终端 ME 视图（`GuiMEMonitorable.repo`）。NEI 2.8.177 及以前统计入口是 `AutoCraftingManager.getInventoryItems`，2.8.178 起改为 `ItemStackAmount.of(GuiContainer)`；两处都注入且找不到目标时跳过，同一个 jar 兼容新旧版本；启动时若两处都没接上，游戏日志里会有一条警告（`NeiCompat`） |
 | 产物需要回存 ME | 自定义包 `PacketChainCraft`：服务端主线程填格（同 AE2 NEI 填格逻辑）→ 调 AE2 `SlotCraftingTerm.craftItem` 批量合成 → 产物 `poweredInsert` 回 ME → 残留材料回 ME，tick 末尾回执 |
 
+## 1.2.0 更新
+
+- 适配 NEI 2.8.178 的库存入口，修复旧 Mixin 目标失效。仅在加载 `neenergistics` 时恢复 NEE 配方按钮。
+- 兼容 AE2Thing 的终端合成扩展，防止重复包装和库存重复计数。已放入不可取出快捷栏槽位的最终产物计入完成量。若产物掉落、回执超时或库存未同步，停止本轮自动合成，避免重复消耗。
+- 无效配方保留原合成格。拒绝非正次数、非法 NBT 和单格超过 64 个候选的请求。每 tick 最多处理 8 个请求，超出单次合成上限时按上限执行并提示。
+- 隔离掉线和发送失败，移除回执轮询，合并等待中的回执后再结算。中间产物和最终产物分别显示进入背包、ME 和掉落的数量。
+
 ## 构建与部署
 
-```bash
-pwsh scripts/build.ps1
+准备可运行 Gradle 9.2.1 的 JDK 和 Java 8 编译工具链。编译直接读取实例里的 jar，包含 NEE 按钮适配所需的编译依赖。运行时 NEE 可选。
+
+```powershell
+$env:GTNH_INSTANCE = Join-Path $env:APPDATA 'PrismLauncher/instances/2.9.3'
+./gradlew.bat "-PgtnhInstance=$env:GTNH_INSTANCE" build
+# 也可运行 ./scripts/build.ps1 -Instance $env:GTNH_INSTANCE
 ```
 
-```bash
-pwsh scripts/deploy.ps1 -Debug
-```
-
-编译期依赖直接引用测试实例 mods 目录里的 jar（`gradle.properties` 的 `gtnhInstance`），保证与实际运行版本一致。
+Gradle 优先使用 `-PgtnhInstance`，其次读取 `GTNH_INSTANCE`。所有脚本都支持 `-Instance` 或该环境变量。发布文件为 `build/libs/ae2neichain-1.2.0.jar`，请勿部署 `-dev.jar`。关闭游戏后可用 `./scripts/deploy.ps1` 替换该实例中的旧版并关闭调试，也可加 `-Debug` 开启调试。
 
 ## 自动验收
 
-```bash
-pwsh scripts/autotest.ps1
+在专用测试实例中运行，脚本会部署 jar、改写调试配置并创建测试世界。通过 `-Prism` 指定启动器，或设置 `PRISM_LAUNCHER`。
+
+```powershell
+./scripts/autotest.ps1 -Instance $env:GTNH_INSTANCE -Prism $env:PRISM_LAUNCHER
 ```
 
 流程：构建 → 部署（`autoTest=true`）→ 启动实例 → 自动新建创造超平坦世界 `ae2neichain-autotest` → 打开玩家背包停留 3 秒（`PLAYER_INV`，#5 在新版 NEI 上就是这一步崩溃）→ 依次对每个场景执行 `/ae2neichain e2e <场景>`（搭控制器+创造能源+驱动器+合成终端，按场景放入材料，打开终端）→ 用 NEI 合成链 API 执行合成链 → `report final` 判定 → 退出游戏。场景：`WOOD`（原木 → 木板 → 16 木棍）、`GT_ME`（铁锭 → 4 铁板 + 8 铁螺丝，用锤、锉、锯，工具在 ME）、`GT_INV`（同上，工具在背包）、`GT_BREAK`（锤子中途用坏，换备用的继续）、`GT_FULL`（背包除工具外全满）、`NEE_ORDER`（不跑合成链：网络里放一个木棍样板，打开木棍配方，按住 `Ctrl` 点击配方旁的按钮，应弹出 AE2 下单界面；模拟按键依赖 lwjgl3ify）。`e2e` 会清空玩家背包并换掉测试驱动器里的存储元件，只在测试存档里使用。退出码 0 表示全部通过。全程无需鼠标键盘操作（整合包自带的 Bogosorter 在收到第一次键鼠输入前让所有格子“不可取出”，自测会代为打开这个开关）。
@@ -50,7 +61,7 @@ pwsh scripts/autotest.ps1
 pwsh scripts/autotest-server.ps1
 ```
 
-默认用 GTNH 2.9.3。首次运行会把官方服务端包下载解压到 `D:\mc\GTNH-<版本>-Server-Test`（启动服务端即表示同意 Minecraft EULA）；客户端用 Prism 实例 `GTNH-<版本>-Test`，以离线玩家 `AE2Test` 在启动时直连本机服务端（端口 25599）。服务端只监听本机。分三个阶段，每个阶段各启动一次两端：
+指定 `-ServerDir`、`-Instance`、`-Prism`、`-Java` 或设置对应的 `GTNH_SERVER_DIR`、`GTNH_INSTANCE`、`PRISM_LAUNCHER`、`GTNH_JAVA`。默认用 GTNH 2.9.3。首次运行会把官方服务端包下载解压到指定的独立测试目录（启动服务端即表示同意 Minecraft EULA）；客户端用指定的 Prism 测试副本，以离线玩家 `AE2Test` 在启动时直连本机服务端（端口 25599）。服务端只监听本机。分三个阶段，每个阶段各启动一次两端：
 
 | 阶段 | 装本 mod 的一端 | 验什么 |
 |---|---|---|
@@ -72,9 +83,9 @@ pwsh scripts/autotest-server.ps1
 | `maxCraftsPerRequest` | 64 | 单次请求最大合成次数 |
 | `replyTimeoutMillis` | 5000 | 客户端等待回执超时 |
 
-## 已测试环境
+## 上游 1.1.2 验收记录
 
-同一个 jar 在以下三套环境通过游戏内自动验收：
+以下为 djp440 在上游 1.1.2 的测试结果。该版本在以下三套环境通过游戏内自动验收：
 
 - GTNH 2.9.3（NEI 2.8.178-GTNH、AE2 rv3-beta-1104-GTNH、NotEnoughEnergistics 1.8.0、WirelessCraftingTerminal 1.12.18）；
 - GTNH 2.9.0（NEI 2.8.171-GTNH、AE2 rv3-beta-1095-GTNH、NotEnoughEnergistics 1.7.50、WirelessCraftingTerminal 1.12.17）；
@@ -85,6 +96,29 @@ NEI 2.8.178 起合成链默认先慢后快地分小批合成（服务器给了 `
 GTNH 2.9.3 另通过了独立服务端的联机验收（见上文；服务端与客户端在同一台机器，用单程 200 ms 的模拟延迟跑过）。
 
 无线合成终端与 ME 合成终端走同一代码路径，但尚未做游戏内端到端测试。
+
+## GTNH 2.9.3 依赖核对
+
+本 fork 的 1.2.0 已通过 6 项 JUnit 测试和 GTNH 2.9.3 独立副本的 7 项单人验收，包括打开背包、木棍合成链、GT 工具存放在 ME 和背包、工具损坏换用备用工具、满背包及 NEE 下单。本版未复测独立服务器和无线终端。下表记录实际 jar 的字节码及编译核对结果。
+
+| 实例文件 | 结论 |
+|---|---|
+| `NotEnoughItems-2.8.178-GTNH.jar` | `AutoCraftingManager.getInventoryItems` 已移除。`AutoCraftingManager$1` 用 `ItemStackAmount.of(GuiContainer)` 初始化和刷新库存，Mixin 按完整描述符选择该重载。`runProcessing` 在切回终端后调用 `RecipeChainMath.createMasterRoot`，会话在方法入口登记并识别配方页背后的终端。`processing`、`hasMasterRoot`、`recipeIngredients`、`recipeResults`、`outputRecipes`、`BookmarkItem`、`presenceOverlay`、继承自 `NEIServerUtils` 的 `areStacksSameTypeCraftingWithNBT` 和按钮 Post 事件均可用。 |
+| `appliedenergistics2-rv3-beta-1104-GTNH.jar` | 私有 `SlotCraftingTerm.craftItem(EntityPlayer, ItemStack, IMEMonitor, IItemList)` 返回 ItemStack。`GuiMEMonitorable.repo` 为 ItemRepo，其 `list` 可迭代。`IContainerCraftingPacket`、Platform 的 `findMatchingRecipe`、`extractItemsByRecipe`、`poweredExtraction`、`poweredInsert`、`AEItemStack.create` 与 `GuiBridge.GUI_CRAFTING_TERMINAL` 匹配。 |
+| `NotEnoughEnergistics-1.8.0.jar` | modid 为 `neenergistics`。`com.github.vfyjxf.nee.nei` 下的 `NEECraftingTerminalHandler` 构造器私有，事件按 handler 类型判断。包装后通过 `NEETerminalOverlayButton(GuiOverlayButton)` 恢复按钮。 |
+| `ae2thing-1.4.13.jar` | 仅在本模组服务端支持合成链的真实合成终端上，让 AE2Thing 的 `TerminalCraftOverlay.isSupportedTerminal` 跳过重复的处理器包装和库存追加。 |
+| `WirelessCraftingTerminal-1.12.18.jar` | modid 为 `ae2wct`。GUI 继承 GuiMEMonitorable，容器实现 IContainerCraftingPacket，使用真实物品、crafting 库存及 SlotCraftingTerm。 |
+| `+unimixins-all-1.7.10-0.3.1.jar` | 提供 LateMixin、ILateMixinLoader 和 Mixin 注入接口。 |
+| `gtnhlib-0.12.27.jar` | 保留编译依赖，AE2 TileDrive 需要 CapabilityProvider。 |
+| `CodeChickenCore-1.4.24.jar` | 已移除直接编译依赖。无需从整合包删除。 |
+
+## 手动复测清单
+
+1. 在 ME 合成终端执行已知可用的两步书签链，确认中间产物回 ME、最终产物进背包、聊天汇总正确。
+2. 在绑定同一网络的无线合成终端重复操作，检查 NEI 填格、库存计数与 NEE 按钮。
+3. 缺料时检查提示与残料同步。合成中关闭界面或断线，重连后确认新请求仍有回执。
+4. 分别测试背包满、ME 无法存入、两者同时满，核对聊天数量和实际掉落。
+5. 在测试副本中禁用 NEE 后重启，验证启动、终端填格与合成链。
 
 ## 许可证
 

@@ -7,10 +7,10 @@
 # 退出码：0 = PASS，1 = FAIL / 超时
 param(
     [string]$Version = '2.9.3',
-    [string]$ServerDir = "D:\mc\GTNH-$Version-Server-Test",
-    [string]$Instance = "D:\mc\Prism-GTNH\instances\GTNH-$Version-Test",
-    [string]$Prism = 'D:\mc\Prism-GTNH\prismlauncher.exe',
-    [string]$Java = 'D:\mc\Prism-GTNH\java\java-runtime-epsilon\bin\java.exe',
+    [string]$ServerDir = $env:GTNH_SERVER_DIR,
+    [string]$Instance = $env:GTNH_INSTANCE,
+    [string]$Prism = $env:PRISM_LAUNCHER,
+    [string]$Java = $env:GTNH_JAVA,
     [string[]]$Phase = @('BOTH', 'NO_SERVER_MOD', 'NO_CLIENT_MOD'),
     [int]$Port = 25599,
     [int]$ProxyPort = 25600, # 客户端实际连接的本地中转端口，见 DelayProxy.java
@@ -19,6 +19,7 @@ param(
     [switch]$SkipBuild
 )
 $ErrorActionPreference = 'Stop'
+if (-not ($ServerDir -and $Instance -and $Prism -and $Java)) { throw '请指定 -ServerDir、-Instance、-Prism 和 -Java' }
 $here = $PSScriptRoot
 $player = 'AE2Test' # 离线模式的测试玩家名
 $world = 'ae2neichain-autotest'
@@ -124,7 +125,7 @@ function Invoke-Phase([string]$name) {
             }
             $game = Get-GameProcess
             if ($game) { $seenGame = $true }
-            if ($seenGame -and -not (Get-Process javaw -ErrorAction SilentlyContinue)) { break }
+            if ($seenGame -and -not (Get-GameProcess)) { break }
             # 没装 mod 的客户端不会自己退出：停留 60 秒没掉线即可
             if (-not $withClientMod -and $joinedAt -and ((Get-Date) - $joinedAt).TotalSeconds -ge 60) {
                 if (Test-Console "$player (lost connection|left the game)") { $failures += '客户端进服后掉线' }
@@ -153,7 +154,7 @@ function Invoke-Phase([string]$name) {
 if (Get-GameProcess) { throw 'GTNH 游戏正在运行，请先关闭再执行联机验收' }
 if (Get-NetTCPConnection -LocalPort $Port, $ProxyPort -State Listen -ErrorAction SilentlyContinue) { throw "端口 $Port 或 $ProxyPort 已被占用" }
 if (-not (Test-Path (Join-Path $Instance '.minecraft'))) { throw "找不到客户端实例 $Instance" }
-if (-not $SkipBuild) { & "$here/build.ps1" | Out-Host }
+if (-not $SkipBuild) { & "$here/build.ps1" -Instance $Instance | Out-Host }
 Install-Server
 Set-ServerProperties
 

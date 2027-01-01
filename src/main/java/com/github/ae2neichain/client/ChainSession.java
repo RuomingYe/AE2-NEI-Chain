@@ -5,6 +5,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
@@ -12,12 +13,14 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.EnumChatFormatting;
 
+import com.github.ae2neichain.ModConfig;
 import com.github.ae2neichain.debug.DebugLog;
 import com.github.ae2neichain.network.PacketChainCraftResult;
 
 import codechicken.nei.NEIClientUtils;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.recipe.AutoCraftingManager;
+import codechicken.nei.recipe.GuiRecipe;
 import codechicken.nei.recipe.chain.RecipeChainMath;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
@@ -36,6 +39,7 @@ public final class ChainSession {
 
     private static final class Pending {
 
+        final long deadline = System.nanoTime() + ModConfig.replyTimeoutMillis * 1_000_000L;
         final ItemStack result;
         final boolean isFinal;
 
@@ -51,6 +55,7 @@ public final class ChainSession {
         final boolean isFinal;
         long crafted;
         long toPlayer;
+        long dropped;
         final Map<String, Integer> errors = new LinkedHashMap<>();
 
         Entry(ItemStack item, boolean isFinal) {
@@ -60,6 +65,7 @@ public final class ChainSession {
     }
 
     private boolean active;
+    private boolean stopped;
     private GuiScreen gui;
     private int idleTicks;
     private final List<ItemStack> finals = new ArrayList<>();
@@ -68,14 +74,14 @@ public final class ChainSession {
 
     private ChainSession() {}
 
-    /** NEI 开始执行合成链（Mixin 注入 runProcessing 头部，此时 math 尚未被改造成 master root）。 */
+    /** NEI 开始执行合成链（Mixin 注入 runProcessing 开头，此时 math 尚未被改造成 master root）。 */
     public synchronized void begin(RecipeChainMath math) {
-        final GuiScreen screen = Minecraft.getMinecraft().currentScreen;
+        GuiScreen screen = Minecraft.getMinecraft().currentScreen;
+        if (screen instanceof GuiRecipe<?>) screen = ((GuiRecipe<?>) screen).firstGui;
+        reset();
         if (math == null || !ClientState.serverSupported || !MeInventory.isCraftingTerminal(screen)) {
-            active = false;
             return;
         }
-        reset();
         active = true;
         gui = screen;
         if (math.hasMasterRoot()) {
@@ -120,13 +126,27 @@ public final class ChainSession {
         final Entry e = entry(p);
         e.crafted += (long) reply.crafted * Math.max(1, p.result.stackSize);
         e.toPlayer += reply.toPlayer;
+        e.dropped += reply.dropped;
         if (reply.crafted <= 0) addError(e, reply.error.isEmpty() ? "missing ingredients" : reply.error);
         else if (!reply.error.isEmpty()) addError(e, reply.error);
     }
 
     public synchronized void onTimeout(int requestId) {
         final Pending p = pending.remove(requestId);
-        if (p != null) addError(entry(p), "timeout");
+        if (p != null) {
+            stopped = true;
+            addError(entry(p), "timeout");
+        }
+    }
+
+    public synchronized boolean stopped() {
+        return stopped;
+    }
+
+    public synchronized void stop(ItemStack result, boolean isFinal, String reason) {
+        if (!active) return;
+        stopped = true;
+        addError(entry(new Pending(result, isFinal)), reason);
     }
 
     private Entry entry(Pending p) {
@@ -142,8 +162,9 @@ public final class ChainSession {
         e.errors.merge(code, 1, Integer::sum);
     }
 
-    private void reset() {
+    synchronized void reset() {
         active = false;
+        stopped = false;
         gui = null;
         idleTicks = 0;
         finals.clear();
@@ -158,6 +179,19 @@ public final class ChainSession {
         synchronized (this) {
             if (!active) return;
             final boolean guiClosed = Minecraft.getMinecraft().currentScreen != gui;
+            if (!pending.isEmpty()) {
+                final long now = System.nanoTime();
+                pending.entrySet().removeIf(request -> {
+                    final Pending p = request.getValue();
+                    if (!guiClosed && now - p.deadline < 0) return false;
+                    final CompletableFuture<?> future = ClientState.RESULTS.get(request.getKey());
+                    if (future != null) future.cancel(false);
+                    stopped = true;
+                    addError(entry(p), guiClosed ? "closed" : "timeout");
+                    return true;
+                });
+                if (!pending.isEmpty()) return;
+            }
             if (AutoCraftingManager.processing() && !guiClosed) {
                 idleTicks = 0;
                 return;
@@ -204,7 +238,7 @@ public final class ChainSession {
             sb.append(e.isFinal ? EnumChatFormatting.WHITE : EnumChatFormatting.GRAY);
             sb.append(e.item.getDisplayName()).append(" ×").append(e.crafted);
             sb.append(EnumChatFormatting.GRAY).append("  ");
-            if (e.crafted > 0) sb.append(destination(e));
+            if (e.crafted > 0) sb.append(destination(e.isFinal, e.crafted, e.toPlayer, e.dropped));
             for (Map.Entry<String, Integer> err : e.errors.entrySet()) {
                 sb.append(EnumChatFormatting.RED).append("  ").append(describeError(err.getKey()));
                 if (err.getValue() > 1) sb.append(" ×").append(err.getValue());
@@ -214,15 +248,28 @@ public final class ChainSession {
         return lines;
     }
 
-    private static String destination(Entry e) {
-        if (!e.isFinal) return "中间产物 → ME";
-        if (e.toPlayer >= e.crafted) return "最终产物 → 背包";
-        if (e.toPlayer <= 0) return "最终产物 → ME（背包已满）";
-        return "最终产物 → 背包 " + e.toPlayer + "，ME " + (e.crafted - e.toPlayer) + "（背包已满）";
+    static String destination(boolean isFinal, long crafted, long toPlayer, long dropped) {
+        final long me = crafted - toPlayer - dropped;
+        final List<String> targets = new ArrayList<>();
+        if (toPlayer > 0) targets.add("背包 " + toPlayer);
+        if (me > 0) targets.add("ME " + me);
+        if (dropped > 0) targets.add("地面 " + dropped);
+        return (isFinal ? "最终产物" : "中间产物") + " → " + String.join("，", targets);
     }
 
     static String describeError(String code) {
+        if (code.startsWith("request capped at ")) return "单次请求已限制为 " + code.substring("request capped at ".length()) + " 次";
         switch (code) {
+            case "stale inventory":
+                return "库存未同步，已停止合成以防重复消耗";
+            case "dropped":
+                return "产物掉落，已停止合成";
+            case "closed":
+                return "界面已关闭，结果未确认";
+            case "invalid count":
+                return "合成次数必须为正数";
+            case "invalid recipe":
+                return "配方数据无效或单格候选超过 64 个";
             case "missing ingredients":
                 return "材料不足";
             case "result mismatch":

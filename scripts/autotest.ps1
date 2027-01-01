@@ -1,12 +1,15 @@
 # 全自动验收：构建 → 部署（autoTest 模式）→ 启动 GTNH 实例 → 等待游戏自测并自动退出 → 输出结果
 # 退出码：0 = PASS，1 = FAIL / 超时
 param(
-    [string]$Instance = 'D:\mc\Prism-GTNH\instances\GTNH-2.9.0-FieldTest',
-    [string]$Prism = 'D:\mc\Prism-GTNH\prismlauncher.exe',
+    [string]$Instance = $env:GTNH_INSTANCE,
+    [string]$Prism = $env:PRISM_LAUNCHER,
     [int]$TimeoutMinutes = 20,
     [switch]$SkipBuild
 )
 $ErrorActionPreference = 'Stop'
+if (-not $Instance) { throw '请指定 -Instance 或设置 GTNH_INSTANCE' }
+$Instance = (Resolve-Path -LiteralPath $Instance).Path
+if (-not $Prism -or -not (Test-Path -LiteralPath $Prism -PathType Leaf)) { throw '请指定 -Prism 或设置 PRISM_LAUNCHER' }
 $here = $PSScriptRoot
 $Chains = 'WOOD', 'GT_ME', 'GT_INV', 'GT_BREAK', 'GT_FULL' # 跑合成链的场景，结束时聊天栏有汇总
 $Required = $Chains + 'NEE_ORDER' + 'PLAYER_INV' # TestScenario 的枚举项，加上进世界后先打开玩家背包的检查
@@ -17,22 +20,23 @@ $logDir = Join-Path $Instance '.minecraft/logs/ae2neichain'
 if (Get-Process javaw -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like 'GT: New Horizons*' }) {
     throw 'GTNH 游戏正在运行，请先关闭再执行自动验收'
 }
-if (-not $SkipBuild) { & "$here/build.ps1" | Out-Host }
+if (-not $SkipBuild) { & "$here/build.ps1" -Instance $Instance | Out-Host }
 & "$here/deploy.ps1" -Instance $Instance -AutoTest | Out-Host
 
 $startTime = Get-Date
-Start-Process -FilePath $Prism -ArgumentList '--launch', $instanceName
-"已启动 $instanceName，等待自测结果（最长 $TimeoutMinutes 分钟）..."
 
+$summaries = 0
 $deadline = $startTime.AddMinutes($TimeoutMinutes)
 $seenGame = $false
 try {
+    Start-Process -FilePath $Prism -ArgumentList '--launch', ('"{0}"' -f $instanceName)
+    "已启动 $instanceName，等待自测结果（最长 $TimeoutMinutes 分钟）..."
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Seconds 5
         $log = Get-ChildItem $logDir -Filter '*.log' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $startTime } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
         $game = Get-Process javaw -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like 'GT: New Horizons*' }
         if ($game) { $seenGame = $true }
-        if ($seenGame -and -not $game -and (Get-Process javaw -ErrorAction SilentlyContinue).Count -eq 0) { break }
+        if (-not $game -and ($seenGame -or ($log -and (Select-String -Path $log.FullName -Pattern 'AUTOTEST 结束' -Quiet)))) { break }
     }
 } finally {
     # 恢复为普通调试模式，避免下次正常启动时又自动跑测试
