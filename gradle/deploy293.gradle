@@ -1,0 +1,118 @@
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.zip.ZipFile
+import static java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import static java.nio.file.StandardCopyOption.REPLACE_EXISTING
+
+class Prism293 {
+    static String hash(Path file) {
+        MessageDigest.getInstance('SHA-256').digest(Files.readAllBytes(file)).encodeHex().toString()
+    }
+
+    static void verify(Path file, String id, String version) {
+        if (Files.isSymbolicLink(file)) throw new GradleException("Unexpected link: $file")
+        new ZipFile(file.toFile()).withCloseable { zip ->
+            def entry = zip.getEntry('mcmod.info')
+            if (!entry) throw new GradleException("Missing mcmod.info: $file")
+            def data = new JsonSlurper().parse(zip.getInputStream(entry), 'UTF-8')
+            def mods = data instanceof List ? data : data.modList
+            if (mods?.size() != 1 || mods[0].modid != id || (version && mods[0].version != version)) {
+                throw new GradleException("Unexpected mod ID or version: $file")
+            }
+        }
+    }
+
+    static void install(File instance, File jar, String prefix, String id, String version) {
+        Path mods = instance.toPath().resolve('.minecraft/mods')
+        if (!Files.isDirectory(mods) || [mods, mods.parent, instance.toPath()].any { Files.isSymbolicLink(it) }) {
+            throw new GradleException("Missing or linked mods directory: $mods")
+        }
+        String root = instance.absolutePath.replace('\\', '/').toLowerCase(Locale.ROOT) + '/'
+        boolean running = ProcessHandle.allProcesses().withCloseable { processes ->
+            processes.anyMatch { process ->
+                def line = process.info().commandLine().orElse('').replace('\\', '/').toLowerCase(Locale.ROOT)
+                line.contains(root) && (line.contains('javaw.exe') || line.contains('net.minecraft.launchwrapper.launch'))
+            }
+        }
+        if (running) throw new GradleException("Close Prism 2.9.3 before installing $prefix")
+        Path source = jar.toPath()
+        Path target = mods.resolve(jar.name)
+        verify(source, id, version)
+        def previous = []
+        mods.toFile().eachFile { file ->
+            if (file.name ==~ /(?i)\Q$prefix\E-\d+\.\d+\.\d+(?:[-+][\w.-]+)?\.jar/) {
+                if (file.name.endsWith('-dev.jar') || file.name.endsWith('-sources.jar')) return
+                verify(file.toPath(), id, null)
+                def found = file.name.substring(prefix.length() + 1).tokenize('-.+').take(3)*.toInteger()
+                def wanted = version.tokenize('-.+').take(3)*.toInteger()
+                def different = (0..2).find { found[it] != wanted[it] }
+                if (different != null && found[different] > wanted[different]) {
+                    throw new GradleException("Newer version installed: $file")
+                }
+                if (file.toPath() != target) previous.add(file.toPath())
+            }
+        }
+        Path tmp = Files.createTempDirectory(mods.parent, '.deploy-' + id + '-')
+        Path staged = tmp.resolve('new.jar')
+        Path backup = tmp.resolve('previous.jar')
+        def moved = []
+        boolean installed = false
+        boolean cleanup = true
+        try {
+            String expected = hash(source)
+            Files.copy(source, staged)
+            if (hash(staged) != expected) throw new GradleException("Staging failed: $jar")
+            if (Files.exists(target)) Files.copy(target, backup)
+            Files.move(staged, target, ATOMIC_MOVE, REPLACE_EXISTING)
+            installed = true
+            if (hash(target) != expected) throw new GradleException("Installation failed: $target")
+            previous.each { old ->
+                Files.move(old, tmp.resolve(old.fileName), ATOMIC_MOVE)
+                moved.add(old)
+            }
+        } catch (Exception failure) {
+            cleanup = false
+            try {
+                moved.each { old -> Files.move(tmp.resolve(old.fileName), old, ATOMIC_MOVE) }
+                if (installed) {
+                    if (Files.exists(backup)) Files.move(backup, target, ATOMIC_MOVE, REPLACE_EXISTING)
+                    else Files.delete(target)
+                }
+                cleanup = true
+            } catch (Exception rollback) {
+                throw new GradleException("Restore files from $tmp after closing Minecraft", rollback)
+            }
+            throw new GradleException("Deployment failed. Close Minecraft and retry: $target", failure)
+        } finally {
+            if (cleanup) {
+                Files.deleteIfExists(staged)
+                Files.deleteIfExists(backup)
+                moved.each { old -> Files.deleteIfExists(tmp.resolve(old.fileName)) }
+                Files.delete(tmp)
+            }
+        }
+        println "Prism 2.9.3: deployed $target, removed " + moved.size() + " old versions."
+    }
+}
+
+def appData = providers.environmentVariable('APPDATA').orNull
+if (System.getProperty('os.name').startsWith('Windows') && appData &&
+    !providers.environmentVariable('CI').present && !providers.gradleProperty('skipDeploy').present) {
+    def instance = new File(appData, 'PrismLauncher/instances/2.9.3')
+    def modIdentifier = project.property('modId').toString()
+    def prefix = project.property('customArchiveBaseName').toString()
+    def release = project.version.toString()
+    if (!(release ==~ /\d+\.\d+\.\d+(?:[-+][\w.-]+)?/) || release ==~ /.*-(dev|sources)/) {
+        throw new GradleException("Expected a release version: $release")
+    }
+    def jarFile = layout.buildDirectory.file("libs/$prefix-" + release + ".jar").get().asFile
+    // A finalizer would also run after failed checks.
+    tasks.named('build') {
+        doLast {
+            if (instance.isDirectory()) Prism293.install(instance, jarFile, prefix, modIdentifier, release)
+            else logger.lifecycle('Prism 2.9.3 not installed; skipping deployment.')
+        }
+    }
+}

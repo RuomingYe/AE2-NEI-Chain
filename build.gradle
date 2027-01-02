@@ -5,7 +5,9 @@ plugins {
 
 group = 'com.github.ae2neichain'
 version = '1.2.1'
-base.archivesName = 'ae2neichain'
+ext.modId = 'ae2neichain'
+ext.customArchiveBaseName = modId
+base.archivesName = modId
 java.toolchain.languageVersion = JavaLanguageVersion.of(8)
 
 minecraft {
@@ -15,6 +17,7 @@ minecraft {
 
 // 编译期依赖：直接引用测试实例里的 mod jar（SRG 形态，仅访问 mod 自身的类/方法，不访问其继承自 MC 的成员）
 def instance = findProperty('gtnhInstance') ?: System.getenv('GTNH_INSTANCE')
+if (!instance && System.getenv('APPDATA')) instance = new File(System.getenv('APPDATA'), 'PrismLauncher/instances/2.9.3')
 if (!instance) throw new GradleException('请设置 -PgtnhInstance 或 GTNH_INSTANCE')
 def modsDir = file("$instance/.minecraft/mods")
 def modJar = { String prefix ->
@@ -44,3 +47,5 @@ tasks.named('processResources') {
     inputs.property('version', project.version)
     filesMatching('mcmod.info') { expand(version: project.version) }
 }
+
+apply from: 'gradle/deploy293.gradle'

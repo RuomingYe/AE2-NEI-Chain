@@ -164,7 +164,7 @@ function Invoke-Phase([string]$name) {
 if (Get-GameProcess) { throw 'GTNH 游戏正在运行，请先关闭再执行联机验收' }
 if (Get-NetTCPConnection -LocalPort $Port, $ProxyPort -State Listen -ErrorAction SilentlyContinue) { throw "端口 $Port 或 $ProxyPort 已被占用" }
 if (-not (Test-Path (Join-Path $Instance '.minecraft'))) { throw "找不到客户端实例 $Instance" }
-if (-not $SkipBuild) { & "$here/build.ps1" -Instance $Instance | Out-Host }
+if (-not $SkipBuild) { & "$here/build.ps1" -Tasks @("build", "-PskipDeploy") -Instance $Instance | Out-Host }
 Install-Server
 $eula = Join-Path $ServerDir 'eula.txt'
 if (-not (Test-Path -LiteralPath $eula) -or -not (Select-String -LiteralPath $eula -Pattern '^eula=true$' -Quiet)) {

@@ -167,7 +167,9 @@ $env:GTNH_INSTANCE = Join-Path $env:APPDATA 'PrismLauncher/instances/2.9.3'
 # 也可运行 ./scripts/build.ps1 -Instance $env:GTNH_INSTANCE
 ```
 
-Gradle 优先使用 `-PgtnhInstance`，其次读取 `GTNH_INSTANCE`。所有脚本都支持 `-Instance` 或该环境变量。发布文件为 `build/libs/ae2neichain-1.2.1.jar`，请勿部署 `-dev.jar`。关闭游戏后可用 `./scripts/deploy.ps1` 替换该实例中的旧版并关闭调试，也可加 `-Debug` 开启调试。
+Windows 手动运行 `.\gradlew.bat build` 默认读取并部署到 `%APPDATA%\PrismLauncher\instances\2.9.3`。请先关闭游戏。通过检查后覆盖同版、校验 SHA-256 并清理同模组旧版，不改调试配置。使用 `-PskipDeploy` 可只构建。CI、单独的 test 和 assemble 不自动部署。
+
+编译依赖优先使用 `-PgtnhInstance`，其次读取 `GTNH_INSTANCE`。这两个选项不改变自动部署目标，构建其他实例时请加 `-PskipDeploy`。所有脚本都支持 `-Instance` 或该环境变量。发布文件为 `build/libs/ae2neichain-1.2.1.jar`，请勿部署 `-dev.jar`。关闭游戏后可用 `./scripts/deploy.ps1` 替换该实例中的旧版并关闭调试，也可加 `-Debug` 开启调试。
 
 ## 自动验收
 

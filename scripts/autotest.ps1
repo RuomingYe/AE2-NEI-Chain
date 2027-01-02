@@ -30,7 +30,7 @@ function Get-GameProcess {
 if (Get-GameProcess) {
     throw 'GTNH 游戏正在运行，请先关闭再执行自动验收'
 }
-if (-not $SkipBuild) { & "$here/build.ps1" -Instance $Instance | Out-Host }
+if (-not $SkipBuild) { & "$here/build.ps1" -Tasks @("build", "-PskipDeploy") -Instance $Instance | Out-Host }
 & "$here/deploy.ps1" -Instance $Instance -AutoTest | Out-Host
 
 $startTime = Get-Date
